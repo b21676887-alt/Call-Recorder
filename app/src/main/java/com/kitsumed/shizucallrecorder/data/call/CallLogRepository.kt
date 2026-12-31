@@ -110,6 +110,39 @@ class CallLogRepository(private val context: Context) {
     }
 
     @Synchronized
+    fun deleteBatch(ids: Set<String>): Pair<Int, Int> {
+        if (ids.isEmpty()) return 0 to 0
+        val current = currentEntries().toMutableList()
+        var deletedCount = 0
+        var failedCount = 0
+
+        val iterator = current.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            if (entry.id !in ids) continue
+            try {
+                val files = listOf(entry.getEffectiveFile(), File(entry.filePath))
+                    .distinctBy { it.absolutePath }
+                if (files.any { it.exists() && !it.delete() }) {
+                    failedCount++
+                    continue
+                }
+                iterator.remove()
+                deletedCount++
+            } catch (e: Exception) {
+                AppLogger.w("Failed to delete audio file: ${entry.filePath}", e)
+                failedCount++
+            }
+        }
+
+        if (deletedCount > 0) {
+            saveToDisk(current)
+            _entriesFlow.value = current
+        }
+        return deletedCount to failedCount
+    }
+
+    @Synchronized
     fun toggleBookmark(id: String): Boolean {
         val current = currentEntries().toMutableList()
         val index = current.indexOfFirst { it.id == id }

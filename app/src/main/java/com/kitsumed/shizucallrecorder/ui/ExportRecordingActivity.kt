@@ -108,6 +108,8 @@ class ExportRecordingActivity : AppCompatActivity() {
         if (preferences.isAppLockEnabled() && preferences.isHideRecentsContentEnabled()) {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
+        val batchIds = intent.getStringArrayListExtra(EXTRA_ENTRY_IDS)
+        val isBatchSelection = !batchIds.isNullOrEmpty()
         setContent {
             val unlocked by AppLockManager.isUnlocked.collectAsState()
             val dark = when (preferences.getThemeMode()) {
@@ -164,7 +166,7 @@ class ExportRecordingActivity : AppCompatActivity() {
                             dismissButton = {
                                 Row {
                                     TextButton(onClick = { work?.cancel(); finish() }) { Text(stringResource(R.string.general_cancel)) }
-                                    TextButton(enabled = !busy, onClick = { export(format, save = true) }) { Text(stringResource(R.string.export_save_file)) }
+                                    TextButton(enabled = !busy && !isBatchSelection, onClick = { export(format, save = true) }) { Text(stringResource(R.string.export_save_file)) }
                                 }
                             }
                         )
@@ -184,16 +186,34 @@ class ExportRecordingActivity : AppCompatActivity() {
         }?.getEffectiveFile()
     }
 
+    private fun resolveFiles(): List<File> {
+        val ids = intent.getStringArrayListExtra(EXTRA_ENTRY_IDS)
+        if (!ids.isNullOrEmpty()) {
+            val idSet = ids.toSet()
+            val byId = CallLogRepository.getInstance(this).getAll()
+                .filter { it.id in idSet }
+                .map { it.getEffectiveFile() }
+                .distinctBy { it.absolutePath }
+            if (byId.isNotEmpty()) return byId
+        }
+        return resolveFile()?.let { listOf(it) } ?: emptyList()
+    }
+
     private fun export(format: AudioExportFormat, save: Boolean) {
         if (busy || (AppPreferences(this).isAppLockEnabled() && !AppLockManager.isUnlocked.value)) return
         busy = true
         work = lifecycleScope.launch {
-            var prepared: AudioExport? = null
+            val preparedList = mutableListOf<AudioExport>()
             var handedOff = false
             try {
-                val file = resolveFile() ?: error("Recording not found")
-                prepared = AudioExporter.prepare(applicationContext, file, format)
+                val files = resolveFiles()
+                if (files.isEmpty()) error("Recording not found")
+                for (file in files) {
+                    currentCoroutineContext().ensureActive()
+                    preparedList.add(AudioExporter.prepare(applicationContext, file, format))
+                }
                 if (save) {
+                    val prepared = preparedList.first()
                     pendingSave = prepared
                     awaitingDocument = true
                     saveDocument.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
@@ -201,12 +221,37 @@ class ExportRecordingActivity : AppCompatActivity() {
                         type = prepared.mimeType
                         putExtra(Intent.EXTRA_TITLE, prepared.file.name)
                     })
-                } else {
+                } else if (preparedList.size == 1) {
+                    val prepared = preparedList.first()
                     val uri = HierarchicalStorageManager.getShareableUri(this@ExportRecordingActivity, prepared.file)
                     startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
                         type = prepared.mimeType
                         putExtra(Intent.EXTRA_STREAM, uri)
                         clipData = ClipData.newRawUri("audio", uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }, getString(R.string.export_title)))
+                    finish()
+                } else {
+                    val uris = ArrayList<Uri>(preparedList.size)
+                    val clipData = ClipData(
+                        getString(R.string.export_title),
+                        arrayOf("audio/*"),
+                        ClipData.Item(HierarchicalStorageManager.getShareableUri(this@ExportRecordingActivity, preparedList.first().file))
+                    )
+                    preparedList.forEachIndexed { index, prepared ->
+                        val uri = HierarchicalStorageManager.getShareableUri(this@ExportRecordingActivity, prepared.file)
+                        uris.add(uri)
+                        if (index > 0) clipData.addItem(ClipData.Item(uri))
+                    }
+                    val mimeType = if (preparedList.map { it.mimeType }.distinct().size == 1) {
+                        preparedList.first().mimeType
+                    } else {
+                        "audio/*"
+                    }
+                    startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                        type = mimeType
+                        putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                        this.clipData = clipData
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }, getString(R.string.export_title)))
                     finish()
@@ -218,7 +263,9 @@ class ExportRecordingActivity : AppCompatActivity() {
                 awaitingDocument = false
                 showError()
             } finally {
-                if (!handedOff) prepared?.file?.parentFile?.deleteRecursively()
+                if (!handedOff) {
+                    preparedList.forEach { it.file.parentFile?.deleteRecursively() }
+                }
                 if (!save || !handedOff) busy = false
             }
         }
@@ -246,8 +293,11 @@ class ExportRecordingActivity : AppCompatActivity() {
 
     companion object {
         private const val EXTRA_ENTRY_ID = "export_entry_id"
+        private const val EXTRA_ENTRY_IDS = "export_entry_ids"
         private const val STATE_SAVE_PATH = "pending_save_path"
         private const val STATE_SAVE_MIME = "pending_save_mime"
         fun intent(context: Context, entryId: String) = Intent(context, ExportRecordingActivity::class.java).putExtra(EXTRA_ENTRY_ID, entryId)
+        fun intent(context: Context, entryIds: Collection<String>) = Intent(context, ExportRecordingActivity::class.java)
+            .putStringArrayListExtra(EXTRA_ENTRY_IDS, ArrayList(entryIds))
     }
 }
