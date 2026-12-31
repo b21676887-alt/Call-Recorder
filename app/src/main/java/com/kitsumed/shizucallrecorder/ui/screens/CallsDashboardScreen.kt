@@ -15,8 +15,10 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.compose.animation.*
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -95,6 +97,9 @@ fun CallsDashboardScreen(
     var deleteTargetEntry by remember { mutableStateOf<CallLogEntry?>(null) }
     var deleting by remember { mutableStateOf(false) }
     var bookmarkMutations by remember { mutableStateOf(setOf<String>()) }
+    var selectedIds by remember { mutableStateOf(setOf<String>()) }
+    val isSelectionMode = selectedIds.isNotEmpty()
+    var showBatchDeleteDialog by remember { mutableStateOf(false) }
     var currentlyPlayingEntry by remember { mutableStateOf<CallLogEntry?>(null) }
     var isPlaying by remember { mutableStateOf(false) }
     var currentPositionMs by remember { mutableIntStateOf(0) }
@@ -273,6 +278,25 @@ fun CallsDashboardScreen(
         }
     }
 
+    LaunchedEffect(allCalls) {
+        val validIds = allCalls.map { it.id }.toSet()
+        val pruned = selectedIds.intersect(validIds)
+        if (pruned.size != selectedIds.size) selectedIds = pruned
+    }
+
+    fun toggleSelection(id: String) {
+        selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
+    }
+
+    fun clearSelection() {
+        selectedIds = emptySet()
+    }
+
+    fun selectAllFiltered() {
+        val ids = filteredCalls.map { it.id }.toSet()
+        selectedIds = if (selectedIds.containsAll(ids)) emptySet() else ids
+    }
+
     // Group calls by date
     val dateLocaleTags = resources.configuration.locales.toLanguageTags()
     val groupedCalls = remember(filteredCalls, dateLocaleTags) {
@@ -311,92 +335,149 @@ fun CallsDashboardScreen(
                     .statusBarsPadding()
                     .padding(horizontal = 20.dp, vertical = 12.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                if (isSelectionMode) {
                     Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        androidx.compose.foundation.Image(
-                            painter = androidx.compose.ui.res.painterResource(com.kitsumed.shizucallrecorder.R.drawable.ic_app_logo),
-                            contentDescription = null,
-                            modifier = Modifier.size(32.dp).clip(CircleShape)
-                        )
-                        Text("AVault", style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onBackground)
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        IconButton(onClick = { isSearchActive = !isSearchActive }) {
-                            Icon(
-                                imageVector = if (isSearchActive) Icons.Default.Close else Icons.Default.Search,
-                                contentDescription = resources.getString(R.string.dashboard_search),
-                                tint = MaterialTheme.colorScheme.onBackground
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = { clearSelection() }) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = resources.getString(R.string.general_cancel),
+                                    tint = MaterialTheme.colorScheme.onBackground
+                                )
+                            }
+                            Text(
+                                text = "${selectedIds.size}",
+                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onBackground
                             )
                         }
-                        if (appPreferences.isAppLockEnabled()) {
-                            IconButton(onClick = { com.kitsumed.shizucallrecorder.system.security.AppLockManager.lock() }) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = { selectAllFiltered() }) {
                                 Icon(
-                                    imageVector = Icons.Default.Lock,
-                                    contentDescription = resources.getString(R.string.dashboard_lock),
+                                    imageVector = Icons.Default.SelectAll,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onBackground
+                                )
+                            }
+                            IconButton(
+                                enabled = !deleting,
+                                onClick = {
+                                    stopAudio()
+                                    val ids = selectedIds.toList()
+                                    clearSelection()
+                                    context.startActivity(ExportRecordingActivity.intent(context, ids))
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Share,
+                                    contentDescription = resources.getString(R.string.dashboard_export),
+                                    tint = MaterialTheme.colorScheme.onBackground
+                                )
+                            }
+                            IconButton(
+                                enabled = !deleting,
+                                onClick = { showBatchDeleteDialog = true }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Delete,
+                                    contentDescription = resources.getString(R.string.general_delete),
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            androidx.compose.foundation.Image(
+                                painter = androidx.compose.ui.res.painterResource(com.kitsumed.shizucallrecorder.R.drawable.ic_app_logo),
+                                contentDescription = null,
+                                modifier = Modifier.size(32.dp).clip(CircleShape)
+                            )
+                            Text("AVault", style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onBackground)
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            IconButton(onClick = { isSearchActive = !isSearchActive }) {
+                                Icon(
+                                    imageVector = if (isSearchActive) Icons.Default.Close else Icons.Default.Search,
+                                    contentDescription = resources.getString(R.string.dashboard_search),
+                                    tint = MaterialTheme.colorScheme.onBackground
+                                )
+                            }
+                            if (appPreferences.isAppLockEnabled()) {
+                                IconButton(onClick = { com.kitsumed.shizucallrecorder.system.security.AppLockManager.lock() }) {
+                                    Icon(
+                                        imageVector = Icons.Default.Lock,
+                                        contentDescription = resources.getString(R.string.dashboard_lock),
+                                        tint = MaterialTheme.colorScheme.onBackground
+                                    )
+                                }
+                            }
+                            IconButton(onClick = onNavigateToSettings) {
+                                Icon(
+                                    imageVector = Icons.Default.Settings,
+                                    contentDescription = resources.getString(R.string.general_settings),
                                     tint = MaterialTheme.colorScheme.onBackground
                                 )
                             }
                         }
-                        IconButton(onClick = onNavigateToSettings) {
-                            Icon(
-                                imageVector = Icons.Default.Settings,
-                                contentDescription = resources.getString(R.string.general_settings),
-                                tint = MaterialTheme.colorScheme.onBackground
-                            )
-                        }
                     }
-                }
 
-                // Expandable Search Bar
-                AnimatedVisibility(
-                    visible = isSearchActive,
-                    enter = expandVertically() + fadeIn(),
-                    exit = shrinkVertically() + fadeOut()
-                ) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        placeholder = { Text(resources.getString(R.string.dashboard_search_hint), color = MaterialTheme.colorScheme.onSurfaceVariant) },
-                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                        trailingIcon = {
-                            if (searchQuery.isNotEmpty()) {
-                                IconButton(onClick = { searchQuery = "" }) {
-                                    Icon(Icons.Default.Clear, contentDescription = resources.getString(R.string.dashboard_clear), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    // Expandable Search Bar
+                    AnimatedVisibility(
+                        visible = isSearchActive,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut()
+                    ) {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            placeholder = { Text(resources.getString(R.string.dashboard_search_hint), color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                            trailingIcon = {
+                                if (searchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { searchQuery = "" }) {
+                                        Icon(Icons.Default.Clear, contentDescription = resources.getString(R.string.dashboard_clear), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
                                 }
-                            }
-                        },
-                        singleLine = true,
-                        shape = RoundedCornerShape(20.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = MaterialTheme.colorScheme.primary,
-                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                            focusedContainerColor = MaterialTheme.colorScheme.surface,
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surface
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 10.dp)
-                    )
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(20.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                                focusedContainerColor = MaterialTheme.colorScheme.surface,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surface
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 10.dp)
+                        )
+                    }
                 }
             }
         },
         bottomBar = {
             // Audio Player Strip when playing
             AnimatedVisibility(
-                visible = currentlyPlayingEntry != null,
+                visible = currentlyPlayingEntry != null && !isSelectionMode,
                 enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
                 exit = slideOutVertically(targetOffsetY = { it }) + fadeOut()
             ) {
@@ -675,14 +756,21 @@ fun CallsDashboardScreen(
                             )
                         }
 
-                        items(callsInGroup) { entry ->
+                        items(callsInGroup, key = { it.id }) { entry ->
                             CallLogRow(
                                 entry = entry,
                                 isPlaying = currentlyPlayingEntry?.id == entry.id && isPlaying,
+                                isSelected = entry.id in selectedIds,
+                                isSelectionMode = isSelectionMode,
                                 showBookmark = true,
                                 onPlay = { playAudio(entry) },
                                 onShare = { shareAudio(entry) },
                                 onDelete = { deleteTargetEntry = entry },
+                                onLongClick = {
+                                    stopAudio()
+                                    toggleSelection(entry.id)
+                                },
+                                onSelectClick = { toggleSelection(entry.id) },
                                 onToggleBookmark = {
                                     if (entry.id !in bookmarkMutations) {
                                         bookmarkMutations = bookmarkMutations + entry.id
@@ -706,6 +794,52 @@ fun CallsDashboardScreen(
                 }
             }
         }
+    }
+
+    // Batch Delete Confirmation Dialog
+    if (showBatchDeleteDialog) {
+        val idsToDelete = selectedIds
+        AlertDialog(
+            onDismissRequest = { if (!deleting) showBatchDeleteDialog = false },
+            title = { Text(resources.getString(R.string.dashboard_delete_title)) },
+            text = { Text("${resources.getString(R.string.general_delete)} (${idsToDelete.size})?") },
+            confirmButton = {
+                TextButton(
+                    enabled = !deleting,
+                    onClick = {
+                        stopAudio()
+                        deleting = true
+                        playbackScope.launch {
+                            try {
+                                val (deleted, failed) = withContext(Dispatchers.IO) {
+                                    repository.deleteBatch(idsToDelete)
+                                }
+                                showBatchDeleteDialog = false
+                                clearSelection()
+                                if (failed == 0 && deleted > 0) {
+                                    Toast.makeText(context, R.string.dashboard_entry_deleted, Toast.LENGTH_SHORT).show()
+                                } else if (deleted > 0) {
+                                    Toast.makeText(context, R.string.delete_recording_confirmation_failed, Toast.LENGTH_LONG).show()
+                                }
+                            } catch (error: Exception) {
+                                if (error is CancellationException) throw error
+                                AppLogger.e("Failed batch delete", error)
+                                Toast.makeText(context, R.string.delete_recording_confirmation_failed, Toast.LENGTH_LONG).show()
+                            } finally {
+                                deleting = false
+                            }
+                        }
+                    }
+                ) {
+                    Text(resources.getString(R.string.general_delete), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !deleting, onClick = { showBatchDeleteDialog = false }) {
+                    Text(resources.getString(R.string.general_cancel))
+                }
+            }
+        )
     }
 
     // Delete Confirmation Dialog
@@ -747,14 +881,19 @@ fun CallsDashboardScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CallLogRow(
     entry: CallLogEntry,
     isPlaying: Boolean,
+    isSelected: Boolean,
+    isSelectionMode: Boolean,
     showBookmark: Boolean,
     onPlay: () -> Unit,
     onShare: () -> Unit,
     onDelete: () -> Unit,
+    onLongClick: () -> Unit,
+    onSelectClick: () -> Unit,
     onToggleBookmark: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -764,11 +903,24 @@ private fun CallLogRow(
 
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = if (isPlaying) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, if (isPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+        color = when {
+            isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+            isPlaying -> MaterialTheme.colorScheme.surfaceContainerHigh
+            else -> MaterialTheme.colorScheme.surface
+        },
+        border = BorderStroke(
+            1.dp,
+            when {
+                isSelected || isPlaying -> MaterialTheme.colorScheme.primary
+                else -> MaterialTheme.colorScheme.outlineVariant
+            }
+        ),
         modifier = modifier
             .fillMaxWidth()
-            .clickable { onPlay() }
+            .combinedClickable(
+                onClick = { if (isSelectionMode) onSelectClick() else onPlay() },
+                onLongClick = onLongClick
+            )
     ) {
         Row(
             modifier = Modifier
@@ -776,22 +928,30 @@ private fun CallLogRow(
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Avatar Initial with Lavender Theme
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = entry.getAvatarInitial(),
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.primary
+            if (isSelectionMode) {
+                Checkbox(
+                    checked = isSelected,
+                    onCheckedChange = { onSelectClick() }
                 )
-            }
+                Spacer(modifier = Modifier.width(8.dp))
+            } else {
+                // Avatar Initial with Lavender Theme
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = entry.getAvatarInitial(),
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
 
-            Spacer(modifier = Modifier.width(14.dp))
+                Spacer(modifier = Modifier.width(14.dp))
+            }
 
             // Contact Info Column
             Column(modifier = Modifier.weight(1f)) {
@@ -851,69 +1011,71 @@ private fun CallLogRow(
 
             Spacer(modifier = Modifier.width(8.dp))
 
-            // High-Contrast Circular Play Button
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .background(if (isPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh)
-                    .border(1.dp, if (isPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, CircleShape)
-                    .clickable { onPlay() },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                    contentDescription = if (isPlaying) resources.getString(R.string.general_pause) else resources.getString(R.string.general_play),
-                    tint = if (isPlaying) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-
-            // Options Overflow Menu
-            Box {
-                IconButton(
-                    onClick = { isMenuExpanded = true },
-                    modifier = Modifier.size(48.dp)
+            if (!isSelectionMode) {
+                // High-Contrast Circular Play Button
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(if (isPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh)
+                        .border(1.dp, if (isPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, CircleShape)
+                        .clickable { onPlay() },
+                    contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Default.MoreVert,
-                        contentDescription = resources.getString(R.string.dashboard_options),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = if (isPlaying) resources.getString(R.string.general_pause) else resources.getString(R.string.general_play),
+                        tint = if (isPlaying) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onBackground,
                         modifier = Modifier.size(20.dp)
                     )
                 }
 
-                DropdownMenu(
-                    expanded = isMenuExpanded,
-                    onDismissRequest = { isMenuExpanded = false }
-                ) {
-                    DropdownMenuItem(
-                        text = { Text(resources.getString(R.string.dashboard_export)) },
-                        leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
-                        onClick = {
-                            isMenuExpanded = false
-                            onShare()
-                        }
-                    )
-                    if (showBookmark) {
+                // Options Overflow Menu
+                Box {
+                    IconButton(
+                        onClick = { isMenuExpanded = true },
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = resources.getString(R.string.dashboard_options),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    DropdownMenu(
+                        expanded = isMenuExpanded,
+                        onDismissRequest = { isMenuExpanded = false }
+                    ) {
                         DropdownMenuItem(
-                            text = { Text(if (entry.isBookmarked) resources.getString(R.string.dashboard_remove_bookmark) else resources.getString(R.string.dashboard_add_bookmark)) },
-                            leadingIcon = { Icon(if (entry.isBookmarked) Icons.Default.BookmarkRemove else Icons.Default.BookmarkAdd, contentDescription = null) },
+                            text = { Text(resources.getString(R.string.dashboard_export)) },
+                            leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
                             onClick = {
                                 isMenuExpanded = false
-                                onToggleBookmark()
+                                onShare()
+                            }
+                        )
+                        if (showBookmark) {
+                            DropdownMenuItem(
+                                text = { Text(if (entry.isBookmarked) resources.getString(R.string.dashboard_remove_bookmark) else resources.getString(R.string.dashboard_add_bookmark)) },
+                                leadingIcon = { Icon(if (entry.isBookmarked) Icons.Default.BookmarkRemove else Icons.Default.BookmarkAdd, contentDescription = null) },
+                                onClick = {
+                                    isMenuExpanded = false
+                                    onToggleBookmark()
+                                }
+                            )
+                        }
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text(resources.getString(R.string.dashboard_delete_permanently), color = MaterialTheme.colorScheme.error) },
+                            leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                            onClick = {
+                                isMenuExpanded = false
+                                onDelete()
                             }
                         )
                     }
-                    HorizontalDivider()
-                    DropdownMenuItem(
-                        text = { Text(resources.getString(R.string.dashboard_delete_permanently), color = MaterialTheme.colorScheme.error) },
-                        leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-                        onClick = {
-                            isMenuExpanded = false
-                            onDelete()
-                        }
-                    )
                 }
             }
         }
